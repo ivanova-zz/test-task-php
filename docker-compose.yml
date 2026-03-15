@@ -1,0 +1,79 @@
+version: "3.7"
+networks:
+  global:
+volumes:
+  db-data:
+  redis-data:
+
+services:
+  postgres:
+    image: postgres:14.5-alpine
+    networks:
+    - global
+    command: postgres -c 'max_connections=5000'
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_USER: postgres
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "postgres", "-U", "postgres"]
+      interval: 1s
+      timeout: 10s
+      retries: 3
+
+  redis:
+    image: redis:alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/var/lib/redis/data
+
+  app:
+    build: .
+    working_dir: /var/www/html/www
+    networks:
+      - global
+    ports:
+      - "8000:8000"
+      - "5173:5173" # For Vite HMR
+    volumes:
+      - .:/var/www/html
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: >
+      sh -c "php artisan migrate --force && 
+             npm install && 
+             npm run dev & 
+             php artisan serve --host=0.0.0.0 --port=8000"
+  
+  reverb:
+    build: .
+    working_dir: /var/www/html/www
+    networks:
+      - global
+    ports:
+      - "8080:8080"
+    volumes:
+      - .:/var/www/html
+    depends_on:
+      - app
+    command: php artisan reverb:start --host=0.0.0.0 --port=8080 --debug
+
+  queue:
+    build: .
+    working_dir: /var/www/html/www
+    networks:
+      - global
+    volumes:
+      - .:/var/www/html
+    depends_on:
+      - redis
+      - app
+    command: php artisan queue:work --verbose --tries=3 --timeout=90
